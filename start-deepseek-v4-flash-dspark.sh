@@ -6,6 +6,61 @@ ENV_FILE="${ENV_FILE:-$SCRIPT_DIR/.env.dspark}"
 COMPOSE_FILE="${COMPOSE_FILE:-$SCRIPT_DIR/docker-compose.dspark.yml}"
 WAIT_ATTEMPTS="${WAIT_ATTEMPTS:-100}"
 WAIT_SECONDS="${WAIT_SECONDS:-15}"
+WARMUP="${WARMUP:-$SCRIPT_DIR/warmup.sh}"
+WARM_STATE_FILE="${WARM_STATE_FILE:-/home/mcray4/.local/state/dspark-warmup.instance}"
+CONTAINER="${CONTAINER:-dspark-vllm-dspark-1}"
+
+current_started_at() {
+  local started_at
+  if ! started_at="$(docker inspect \
+      --format '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null)" ||
+      [[ -z "$started_at" ]]; then
+    echo "Unable to resolve the current DSpark container instance: $CONTAINER" >&2
+    return 1
+  fi
+  printf '%s\n' "$started_at"
+}
+
+record_warmed_instance() {
+  local started_at="$1" parent temp
+
+  parent="$(dirname "$WARM_STATE_FILE")"
+  mkdir -p "$parent" || return 1
+  chmod 700 "$parent" 2>/dev/null || true
+  temp="$(mktemp "${WARM_STATE_FILE}.tmp.XXXXXX")" || return 1
+  chmod 600 "$temp" 2>/dev/null || true
+  if ! printf '%s\n' "$started_at" > "$temp" ||
+      ! mv -f -- "$temp" "$WARM_STATE_FILE"; then
+    rm -f -- "$temp"
+    echo "Failed to record the warmed DSpark container instance." >&2
+    return 1
+  fi
+}
+
+warm_and_mark_current_instance() {
+  local started_at_before started_at_after
+
+  if [[ ! -x "$WARMUP" ]]; then
+    echo "DSpark warmup is missing or not executable: $WARMUP" >&2
+    return 1
+  fi
+  started_at_before="$(current_started_at)" || return 1
+
+  echo "Running full DSpark decode and chunked-prefill warmup..."
+  if ! API="$CHAT_URL" MODEL="${SERVED_MODEL_NAME:-deepseek-v4-flash-dspark}" \
+      "$WARMUP"; then
+    echo "Full DSpark warmup failed; the current instance was not marked warm." >&2
+    return 1
+  fi
+
+  started_at_after="$(current_started_at)" || return 1
+  if [[ "$started_at_after" != "$started_at_before" ]]; then
+    echo "DSpark container changed during warmup; the current instance was not marked warm." >&2
+    return 1
+  fi
+  record_warmed_instance "$started_at_after" || return 1
+  echo "Full DSpark warmup complete for container instance $started_at_after."
+}
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "Missing $ENV_FILE. Copy .env.dspark.example to .env.dspark and edit node-specific values." >&2
@@ -81,7 +136,7 @@ COMPOSE_DISABLE_ENV_FILE=1 NODE_RANK=0 HEADLESS= docker compose --env-file "$ENV
 echo "Waiting for DSpark vLLM API..."
 for _ in $(seq 1 "$WAIT_ATTEMPTS"); do
   if curl -fsS --max-time 5 "$API_URL" >/dev/null; then
-    echo "DeepSeek V4 Flash DSpark is running: $API_URL"
+    echo "DeepSeek V4 Flash GA (0731) is running: $API_URL"
     COMPOSE_DISABLE_ENV_FILE=1 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps
     ssh "$WORKER_HOST" "$REMOTE_COMPOSE docker compose --env-file .env.dspark -f docker-compose.dspark.yml ps"
     echo "Running minimal OpenAI-compatible chat request..."
@@ -89,6 +144,7 @@ for _ in $(seq 1 "$WAIT_ATTEMPTS"); do
       -H "Content-Type: application/json" \
       -d '{"model":"'"${SERVED_MODEL_NAME:-deepseek-v4-flash-dspark}"'","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":8,"temperature":0.0}' >/dev/null
     echo "Minimal chat request succeeded."
+    warm_and_mark_current_instance
     exit 0
   fi
   sleep "$WAIT_SECONDS"
