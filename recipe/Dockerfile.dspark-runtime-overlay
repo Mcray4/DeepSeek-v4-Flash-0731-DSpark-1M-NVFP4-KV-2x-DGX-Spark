@@ -13,6 +13,7 @@ COPY vllm/model_executor/layers/fused_moe/b12x_moe.py /opt/env/lib/python3.12/si
 COPY vllm/model_executor/warmup/kernel_warmup.py /opt/env/lib/python3.12/site-packages/vllm/model_executor/warmup/kernel_warmup.py
 COPY vllm/model_executor/models/registry.py /opt/env/lib/python3.12/site-packages/vllm/model_executor/models/registry.py
 COPY vllm/v1/outputs.py /opt/env/lib/python3.12/site-packages/vllm/v1/outputs.py
+COPY vllm/v1/engine/detokenizer.py /opt/env/lib/python3.12/site-packages/vllm/v1/engine/detokenizer.py
 COPY vllm/v1/core/sched/scheduler.py /opt/env/lib/python3.12/site-packages/vllm/v1/core/sched/scheduler.py
 COPY vllm/models/deepseek_v4/__init__.py /opt/env/lib/python3.12/site-packages/vllm/models/deepseek_v4/__init__.py
 COPY vllm/models/deepseek_v4/nvidia/model.py /opt/env/lib/python3.12/site-packages/vllm/models/deepseek_v4/nvidia/model.py
