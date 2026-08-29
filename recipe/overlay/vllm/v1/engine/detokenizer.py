@@ -110,6 +110,20 @@ class IncrementalDetokenizer:
             if think_id is not None and think_id >= 0 and ptids[-1] == think_id:
                 detok._reasoning_stop_guard = True
                 detok._reasoning_end_str = end_str
+            elif start_str:
+                # PATCH(stop-in-reasoning, output-side): some templates never
+                # put <think> in the prompt (e.g. templates that ignore the
+                # thinking kwarg) and the model opens the tag itself as its
+                # first output. We can't know at construction which mode this
+                # request is in, so mark the guard PENDING: update() defers
+                # stop evaluation until the first output chunk shows whether
+                # generation opened with the reasoning start marker, then
+                # either promotes to the full guard or evaluates the deferred
+                # span with normal stop semantics. Zero effect on requests
+                # without stop strings (we returned above).
+                detok._reasoning_pending = True
+                detok._reasoning_start_str = start_str
+                detok._reasoning_end_str = end_str
         except Exception as e:
             # Never swallow silently: a renamed attribute would turn this fix
             # into a no-op, and that failure mode looks exactly like "the
@@ -150,6 +164,15 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
         self._reasoning_stop_guard: bool = False
         self._reasoning_closed: bool = False
         self._reasoning_end_str: str = "</think>"
+        # PATCH(stop-in-reasoning, output-side): pending means "stops exist
+        # and reasoning markers are configured, but the prompt did not end
+        # with the opening tag" — the first output chunk decides whether the
+        # model opened reasoning itself. While pending, stop evaluation is
+        # deferred; on resolution the deferred span is either protected (tag
+        # seen) or evaluated normally from _reasoning_pending_offset.
+        self._reasoning_pending: bool = False
+        self._reasoning_start_str: str = "<think>"
+        self._reasoning_pending_offset: int = 0
 
         # Generation data
         self.output_text = ""
@@ -188,6 +211,24 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
             self.token_ids.append(skipped_stop_token_id)
 
         # 2) Evaluate stop strings.
+        # PATCH(stop-in-reasoning, output-side): resolve a pending guard on
+        # the first visible output. lstrip() tolerates leading template
+        # whitespace before the tag; a strict prefix of the marker keeps the
+        # decision pending for the next chunk.
+        if self._reasoning_pending and self.output_text:
+            txt = self.output_text.lstrip()
+            if txt:
+                start = self._reasoning_start_str
+                if txt.startswith(start):
+                    self._reasoning_pending = False
+                    self._reasoning_stop_guard = True
+                elif not start.startswith(txt):
+                    self._reasoning_pending = False
+                    # Generation opened in content: evaluate the span we
+                    # withheld while pending with normal stop semantics.
+                    stop_check_offset = min(
+                        stop_check_offset, self._reasoning_pending_offset
+                    )
         # PATCH(stop-in-reasoning): keep stops dormant while reasoning is open.
         if self._reasoning_stop_guard and not self._reasoning_closed:
             marker = self._reasoning_end_str
@@ -204,6 +245,7 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
         if (
             self.stop
             and self.num_output_tokens() > self.min_tokens
+            and not self._reasoning_pending
             and (not self._reasoning_stop_guard or self._reasoning_closed)
         ):
             stop = check_stop_strings(
