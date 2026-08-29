@@ -38,6 +38,8 @@ services:
       # error messages point at the cache. Reported by @antoniohlc (issue #27),
       # who lost a day to it. Keep JIT_CACHE_DIR on local disk on every node.
       - ${JIT_CACHE_DIR:-${HOME}/.cache/vllm-dspark}:/vllm-cache
+      # Patch A (permanent 2026-08-28): env-gated drafter capture sizes, validated +5% single-stream
+      - /home/mcray4/dspark/patches/A-drafter-sizes/v1/spec_decode/dspark_proposer.py:/opt/env/lib/python3.12/site-packages/vllm/v1/spec_decode/dspark_proposer.py:ro
       # DSpark source patches are baked into the image from recipe/overlay/
       # (see README "vLLM version note"); do not bind-mount a proposer copy
       # here — a copy from one vLLM version crashes another.
